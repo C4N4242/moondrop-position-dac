@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "model_id": "windows-system-eq",
+  "display_name": "Windows system EQ (Equalizer APO)",
+  "form_factor": "dongle_dac",
+  "headphone_attachment": "standalone",
+  "experimental": false,
+  "usb": {
+    "vendor_id": "0x0000",
+    "product_id": "0x0000",
+    "driver": "apo_device",
+    "reports": []
+  },
+  "dsp": {
+    "sample_rate_hz": 96000.0,
+    "band_count": 8,
+    "supported_types": ["PK", "LSQ", "HSQ", "LP", "HP"],
+    "freq_range_hz": [20, 20000],
+    "gain_range_db": [-20.0, 20.0],
+    "q_range": [0.1, 10.0],
+    "preamp_range_db": [-30.0, 0.0],
+    "default_frequencies_hz": [20, 54, 144, 386, 1036, 2779, 7455, 20000],
+    "default_q": 0.7109375,
+    "reconnect_on_save": false,
+    "slots": {
+      "factory": null,
+      "custom": 7,
+      "names": { "7": "Custom" }
+    },
+    "controls": {
+      "global_gain_db": null,
+      "mic_gain": false
+    }
+  },
+  "acoustics": {
+    "bundled_measurement": null,
+    "measurement_rig": null,
+    "measurement_source": null,
+    "measurement_includes_factory_eq": false,
+    "factory_bands": [],
+    "default_autoeq_measurement": null,
+    "default_target": "Harman in-ear 2019.csv",
+    "fit_ranges": [
+      { "id": "full", "max_fc": 20000, "bands": 8 },
+      { "id": "safe", "max_fc": 10000, "bands": 6 }
+    ]
+  },
+  "builtin_profiles": []
+}

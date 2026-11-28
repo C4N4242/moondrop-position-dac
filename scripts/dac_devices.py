@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from dac_transport import HidDeviceChanged, HidError, HidInterface, HidrawTransport, HidReport, scan_hidraw
+from dac_transport import IS_WINDOWS, HidDeviceChanged, HidError, HidInterface, HidrawTransport, HidReport, scan_hidraw
 
 Driver = TypeVar("Driver")
 DeviceTarget = HidInterface | str
@@ -38,6 +39,8 @@ class DetectedDac(Generic[Driver]):
 class DacRegistry(Generic[Driver]):
     def __init__(self, models: tuple[DacModel[Driver], ...], scan: Callable[[], list[HidInterface]] = scan_hidraw):
         self.models = models
+        if scan is scan_hidraw:  # on Windows only the supported VID:PIDs get opened to read descriptors
+            scan = partial(scan_hidraw, usb_ids=frozenset(model.usb_id for model in models))
         self.scan = scan
 
     def detect(self) -> list[DetectedDac[Driver]]:
@@ -55,7 +58,7 @@ class DacRegistry(Generic[Driver]):
             if not devices:
                 raise HidDeviceChanged("DAC został odłączony lub zmienił się jego interfejs. Odczytaj stan ponownie.")
         elif target is not None:
-            path = str(Path(target).resolve())
+            path = target if IS_WINDOWS else str(Path(target).resolve())
             devices = [device for device in devices if device.interface.node == path]
             if not devices:
                 raise HidDeviceChanged(f"{target} nie wskazuje obsługiwanego interfejsu DSP.")

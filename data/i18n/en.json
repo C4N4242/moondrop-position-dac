@@ -411,5 +411,6 @@
   "compare.clear_tooltip": "Clear comparison profile B",
   "compare.set_as_b": "Set as comparison (B)",
   "plot.key.compare_short": "Profile B: {name}",
-  "plot.key.compare_detail": "Comparison profile B: {name}"
+  "plot.key.compare_detail": "Comparison profile B: {name}",
+  "system_eq.model_name": "Windows system EQ · {device}"
 }

@@ -1,3 +1,4 @@
+import sys
 from dataclasses import replace
 
 import pytest
@@ -5,6 +6,8 @@ import pytest
 import moondrop_position as position
 from dac_devices import AmbiguousDac, DacRegistry
 from dac_transport import HidDeviceChanged, HidError, HidrawTransport, HidReport, parse_reports, scan_hidraw
+
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="fake sysfs/hidraw nodes are Linux-only")
 
 POSITION_DESCRIPTOR = bytes.fromhex(
     "05 0c 09 01 a1 01 85 4b 75 08 95 3f 09 01 81 03 "
@@ -40,6 +43,7 @@ def test_descriptor_read_is_structural_and_checks_both_directions():
     assert parse_reports(bytes.fromhex("85 4b 75")) == frozenset()
 
 
+@linux_only
 def test_registry_does_not_confuse_hid_interface_or_model(linux_hidraw):
     add, scan = linux_hidraw
     position_node = add("hidraw1", "position", POSITION_DESCRIPTOR)
@@ -55,6 +59,7 @@ def test_registry_does_not_confuse_hid_interface_or_model(linux_hidraw):
     assert registry.select(other_node).model is other_model
 
 
+@linux_only
 def test_selection_distinguishes_two_units_and_reused_hidraw_node(linux_hidraw):
     add, scan = linux_hidraw
     first = add("hidraw1", "first-unit", POSITION_DESCRIPTOR)
@@ -74,6 +79,7 @@ def test_selection_distinguishes_two_units_and_reused_hidraw_node(linux_hidraw):
     assert registry.select(second).interface != selected.interface
 
 
+@linux_only
 def test_session_lock_lasts_until_close(linux_hidraw):
     add, scan = linux_hidraw
     node = add("hidraw1", "position", POSITION_DESCRIPTOR)

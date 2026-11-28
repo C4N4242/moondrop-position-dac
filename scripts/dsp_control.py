@@ -110,11 +110,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import apo_device
 import autoeq_catalog as catalog
 import i18n
 import moondrop_position as dac
+import system_eq
 from dac_devices import AmbiguousDac, DeviceTarget
-from dac_transport import HidDeviceMissing, HidInterface, HidPermissionError
+from dac_transport import HidDeviceMissing, HidInterface, HidPermissionError, ensure_utf8_console
 from device_specs import DEFAULT_MODEL_ID, DeviceSpec, default_device_spec, get_device_spec
 from i18n import tr
 from measurements import FIT_HIGH_HZ, curve_level, fit_to_target, read_squig_txt
@@ -1225,6 +1227,26 @@ def hardware_choices() -> list[DeviceChoice]:
     return choices
 
 
+def apo_choices() -> list[DeviceChoice]:
+    """Windows system EQ targets (Equalizer APO), offered next to the hardware DACs."""
+    if not system_eq.IS_WINDOWS:
+        return []
+    return [
+        DeviceChoice(apo_device.TARGET_PREFIX + target_id, tr("system_eq.model_name", device=label))
+        for target_id, label in apo_device.apo_targets()
+    ]
+
+
+def all_choices() -> list[DeviceChoice]:
+    return hardware_choices() + apo_choices()
+
+
+def open_any(target: DeviceTarget | None = None):
+    if apo_device.is_apo_target(target):
+        return apo_device.open_apo(target)
+    return open_dac(target)
+
+
 def poll_devices(
     list_devices, open_device, target: DeviceTarget | None
 ) -> tuple[list[DeviceChoice], DeviceState | None, str]:
@@ -1246,9 +1268,16 @@ def poll_devices(
 def build_diagnostic_report(scan=None, open_device=None) -> dict:
     """Build a rootless diagnostic report covering sysfs hidraw nodes and live DSP state."""
     if scan is None:
-        from dac_transport import scan_hidraw
+        from dac_transport import IS_WINDOWS, scan_hidraw
 
-        scan_fn = scan_hidraw
+        if IS_WINDOWS:  # hidapi needs a handle to read descriptors: only open the supported VID:PIDs
+            known_ids = frozenset(model.usb_id for model in dac.DEVICE_REGISTRY.models)
+
+            def scan_fn():
+                return scan_hidraw(usb_ids=known_ids)
+
+        else:
+            scan_fn = scan_hidraw
     else:
         scan_fn = scan
     open_fn = open_device or open_dac
@@ -1261,8 +1290,8 @@ def build_diagnostic_report(scan=None, open_device=None) -> dict:
                 "node": iface.node,
                 "vid_pid": f"{iface.vendor_id:04x}:{iface.product_id:04x}",
                 "name": iface.name,
-                "readable": os.access(iface.node, os.R_OK),
-                "writable": os.access(iface.node, os.W_OK),
+                "readable": None if iface.sysfs is None else os.access(iface.node, os.R_OK),
+                "writable": None if iface.sysfs is None else os.access(iface.node, os.W_OK),
                 "matched_model": matched[0].model_id if len(matched) == 1 else None,
                 "reports": sorted(
                     ({"id": f"0x{r.report_id:02x}", "kind": r.kind, "length": r.length} for r in iface.reports),
@@ -1278,7 +1307,7 @@ def build_diagnostic_report(scan=None, open_device=None) -> dict:
     try:
         dev = open_fn()
         if dev is None:
-            report["open_error"] = "Nie znaleziono obsługiwanego DAC-a w sysfs."
+            report["open_error"] = "Nie znaleziono obsługiwanego DAC-a."
             return report
         with dev:
             state = read_state(dev)
@@ -4764,7 +4793,7 @@ class AutoEqPanel(QWidget):
             return
         self.output = work / "profile.json"
         self.fit_timer.start()
-        python = DATA_DIR.parent / ".venvs/autoeq/bin/python"
+        python = DATA_DIR.parent / ".venvs/autoeq" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         max_fc, fit_bands = self.result_range
         min_q, max_q = spec.dsp.q_range
         min_gain, max_gain = spec.dsp.gain_range_db
@@ -4992,9 +5021,9 @@ class ProfilesWindow(QWidget):
         self.demo_forced_rate = 0
         self.observed_forced_rate = None
         demo_device = DemoDevice(self.active_spec.model_id) if demo else None
-        self.open_device = (lambda _path=None: demo_device) if demo else open_dac
+        self.open_device = (lambda _path=None: demo_device) if demo else open_any
         self.list_devices = (
-            (lambda: [DeviceChoice(demo_device.path, demo_device.model_name)]) if demo else hardware_choices
+            (lambda: [DeviceChoice(demo_device.path, demo_device.model_name)]) if demo else all_choices
         )
         self.device_choices: list[DeviceChoice] = []
         self.selected_target: DeviceTarget | None = None
@@ -5243,6 +5272,7 @@ class ProfilesWindow(QWidget):
         device_layout.addWidget(self.device_box, 0, 0)
         device_layout.addWidget(self.gains_box, 0, 1)
         device_layout.addWidget(self.playback_box, 1, 0, 1, 2)
+        self.playback_box.setVisible(sys.platform != "win32")  # PipeWire/ALSA controls exist on Linux only
         device_layout.addWidget(self.maintenance_box, 2, 0)
         device_layout.addWidget(self.language_box, 2, 1)
         device_layout.setRowStretch(3, 1)
@@ -7818,6 +7848,7 @@ def start_instance_server(server_name: str, on_activate) -> QLocalServer | None:
 
 
 def main() -> int:
+    ensure_utf8_console()
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="uruchom GUI z symulowanym DAC-em")
@@ -7846,7 +7877,7 @@ def main() -> int:
         try:
             dev = open_dac()
             if dev is None:
-                raise dac.HidError("Nie znaleziono obsługiwanego DAC-a w sysfs.")
+                raise dac.HidError("Nie znaleziono obsługiwanego DAC-a.")
             with dev:
                 if args.test_global_gain:
                     report = test_global_gain(dev)

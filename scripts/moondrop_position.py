@@ -28,7 +28,14 @@ import time
 
 from chu2_dsp import CHU2_MODEL
 from dac_devices import DacModel, DacRegistry, DeviceTarget
-from dac_transport import HidDeviceMissing, HidError, HidPermissionError, HidrawTransport, HidReport
+from dac_transport import (
+    HidDeviceMissing,
+    HidError,
+    HidPermissionError,
+    HidrawTransport,
+    HidReport,
+    ensure_utf8_console,
+)
 from echo_a import ECHO_A_MODEL
 
 REPORT_ID = 0x4B
@@ -887,18 +894,25 @@ def parse_eqapo(path: str) -> tuple[list[dict], float | None]:
         return parse_eqapo_text(fh.read(), source_name=path)
 
 
-def format_eqapo(bands: list[dict], preamp: float | None = None) -> str:
-    """Formatuje pasma urządzenia jako tekst konfiguracyjny Equalizer APO."""
-    type_map = {"PK": "PK", "LP": "LPQ", "HP": "HPQ"}
+def format_eqapo(bands: list[dict], preamp: float | None = None, *, exact: bool = False) -> str:
+    """Formatuje pasma urządzenia jako tekst konfiguracyjny Equalizer APO.
+
+    `exact` zapisuje 4 miejsca po przecinku (zamiast 2/3), aby wartości 1/256 dB wracały bez zmian."""
+    type_map = {"PK": "PK", "LSQ": "LSC", "HSQ": "HSC", "LP": "LPQ", "HP": "HPQ"}
+    gain_digits, q_digits = (4, 4) if exact else (2, 3)
     lines: list[str] = []
     if preamp is not None:
-        lines.append(f"Preamp: {preamp:.2f} dB")
+        lines.append(f"Preamp: {preamp:.{gain_digits}f} dB")
     for idx, band in enumerate(bands, 1):
         apo_type = type_map.get(str(band.get("type", "PK")).upper(), "PK")
         freq = float(band.get("freq", 1000.0))
         gain = float(band.get("gain", 0.0))
         q = float(band.get("q", 1.0))
-        lines.append(f"Filter {idx}: ON {apo_type} Fc {freq:.1f} Hz Gain {gain:.2f} dB Q {q:.3f}")
+        if apo_type in ("LPQ", "HPQ"):  # pass filters take no gain in Equalizer APO
+            lines.append(f"Filter {idx}: ON {apo_type} Fc {freq:.1f} Hz Q {q:.{q_digits}f}")
+        else:
+            gain_text = f"{gain:.{gain_digits}f}"
+            lines.append(f"Filter {idx}: ON {apo_type} Fc {freq:.1f} Hz Gain {gain_text} dB Q {q:.{q_digits}f}")
     return "\n".join(lines) + "\n"
 
 
@@ -1006,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):

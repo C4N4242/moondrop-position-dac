@@ -1,13 +1,20 @@
-"""Linux USB HID discovery and raw report transport."""
+"""USB HID discovery and raw report transport (Linux hidraw, Windows hidapi)."""
 
 from __future__ import annotations
 
 import errno
-import fcntl
 import os
 import select
+import sys
+import threading
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+
+IS_WINDOWS = sys.platform == "win32"
+
+if not IS_WINDOWS:
+    import fcntl
 
 
 class HidError(RuntimeError):
@@ -79,23 +86,31 @@ def parse_reports(descriptor: bytes) -> frozenset[HidReport]:
 
 @dataclass(frozen=True)
 class HidInterface:
-    node: str
-    sysfs: Path
-    instance: Path
+    node: str  # Linux: /dev/hidrawN, Windows: hidapi device path
+    sysfs: Path | None
+    instance: Path | None
     name: str
     vendor_id: int
     product_id: int
     reports: frozenset[HidReport]
 
     def is_current(self) -> bool:
+        if self.sysfs is None or self.instance is None:
+            return _windows_path_present(self.node)
         try:
             return self.sysfs.resolve(strict=True) == self.instance
         except OSError:
             return False
 
 
-def scan_hidraw(sysfs: Path = Path("/sys/class/hidraw"), dev: Path = Path("/dev")) -> list[HidInterface]:
-    """Enumerate USB HID interfaces without opening their device nodes."""
+def scan_hidraw(
+    sysfs: Path | None = None, dev: Path | None = None, usb_ids: Collection[tuple[int, int]] | None = None
+) -> list[HidInterface]:
+    """Enumerate USB HID interfaces (Linux: without opening nodes; Windows: via hidapi)."""
+    if sysfs is None and dev is None and IS_WINDOWS:
+        return scan_windows(usb_ids)
+    sysfs = sysfs if sysfs is not None else Path("/sys/class/hidraw")
+    dev = dev if dev is not None else Path("/dev")
     interfaces = []
     for entry in sorted(sysfs.glob("hidraw*")):
         try:
@@ -113,6 +128,8 @@ def scan_hidraw(sysfs: Path = Path("/sys/class/hidraw"), dev: Path = Path("/dev"
             reports = parse_reports((device / "report_descriptor").read_bytes())
         except OSError:
             reports = frozenset()
+        if usb_ids is not None and (vendor, product) not in usb_ids:
+            continue
         interface = HidInterface(
             str(dev / entry.name), entry, instance, properties.get("HID_NAME", ""), vendor, product, reports
         )
@@ -195,3 +212,147 @@ class HidrawTransport:
         if exc.errno in (errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN):
             return HidDeviceMissing("DAC został odłączony podczas operacji HID.")
         return HidError(f"Błąd komunikacji HID: {exc.strerror}.")
+
+
+# --- Windows (hidapi) -----------------------------------------------------------------------------
+
+_DESCRIPTOR_CACHE: dict[str, frozenset[HidReport]] = {}
+
+
+def _hid_module():
+    try:
+        import hid  # PyPI package "hidapi"
+    except ImportError as exc:
+        raise HidError("On Windows the hidapi package is required: pip install hidapi") from exc
+    return hid
+
+
+def _path_str(path: bytes | str) -> str:
+    return path.decode("utf-8", "replace") if isinstance(path, bytes) else path
+
+
+def _windows_path_present(node: str) -> bool:
+    try:
+        return any(_path_str(item["path"]) == node for item in _hid_module().enumerate())
+    except HidError:
+        return False
+
+
+def _windows_reports(hid, path: str) -> frozenset[HidReport]:
+    """Read the report descriptor once per device path (hidapi needs an open handle for it)."""
+    cached = _DESCRIPTOR_CACHE.get(path)
+    if cached is not None:
+        return cached
+    device = hid.device()
+    try:
+        device.open_path(path.encode("utf-8"))
+        try:
+            reports = parse_reports(bytes(device.get_report_descriptor()))
+        finally:
+            device.close()
+    except (OSError, ValueError, AttributeError):
+        return frozenset()  # not cached: the device may be briefly busy
+    _DESCRIPTOR_CACHE[path] = reports
+    return reports
+
+
+def scan_windows(usb_ids: Collection[tuple[int, int]] | None = None) -> list[HidInterface]:
+    """Enumerate USB HID interfaces via hidapi. Only interfaces with a requested VID:PID are opened."""
+    hid = _hid_module()
+    interfaces = []
+    for item in hid.enumerate():
+        ids = (item["vendor_id"], item["product_id"])
+        if usb_ids is not None and ids not in usb_ids:
+            continue
+        path = _path_str(item["path"])
+        reports = _windows_reports(hid, path) if usb_ids is not None else frozenset()
+        interfaces.append(HidInterface(path, None, None, item.get("product_string") or "", ids[0], ids[1], reports))
+    return interfaces
+
+
+_WINDOWS_BUSY: set[str] = set()
+_WINDOWS_BUSY_LOCK = threading.Lock()
+
+
+class HidapiTransport:
+    """Same interface as HidrawTransport, backed by hidapi (Windows)."""
+
+    def __init__(self, interface: HidInterface):
+        self.interface = interface
+        self._device = None
+        hid = _hid_module()
+        if not interface.is_current():
+            raise HidDeviceChanged("The USB device changed. Read its state again.")
+        with _WINDOWS_BUSY_LOCK:
+            if interface.node in _WINDOWS_BUSY:
+                raise HidError("The DAC is busy with another operation of this app.")
+            _WINDOWS_BUSY.add(interface.node)
+        device = hid.device()
+        try:
+            device.open_path(interface.node.encode("utf-8"))
+        except OSError as exc:
+            self._release()
+            raise HidError(f"Cannot open {interface.node}: {exc}") from exc
+        except BaseException:
+            self._release()
+            raise
+        self._device = device
+
+    def _release(self) -> None:
+        with _WINDOWS_BUSY_LOCK:
+            _WINDOWS_BUSY.discard(self.interface.node)
+
+    def close(self) -> None:
+        device, self._device = self._device, None
+        if device is not None:
+            try:
+                device.close()
+            finally:
+                self._release()
+
+    def _handle(self):
+        if self._device is None:
+            raise HidDeviceMissing("The connection to the DAC was closed.")
+        return self._device
+
+    def write(self, report: bytes) -> None:
+        try:
+            written = self._handle().write(report)
+        except OSError as exc:
+            raise HidDeviceMissing("The DAC was disconnected during an HID operation.") from exc
+        if written is None or written < 0:
+            raise HidDeviceMissing("HID report write failed (DAC unplugged?).")
+        if written != len(report):
+            raise HidError("Incomplete HID report write.")
+
+    def write_report(self, report: bytes) -> None:
+        self.write(report)
+
+    def read(self, size: int, timeout: float | None = None) -> bytes | None:
+        device = self._handle()
+        timeout_ms = 0 if timeout is None else max(0, int(timeout * 1000))
+        try:
+            data = device.read(size, timeout_ms)
+        except OSError as exc:
+            raise HidDeviceMissing("The DAC was disconnected during an HID operation.") from exc
+        return bytes(data) if data else None
+
+    def read_report(self, timeout_ms: int, size: int = 64) -> bytes | None:
+        return self.read(size, timeout=max(0.0, timeout_ms / 1000.0))
+
+    def drain(self, max_packets: int = 64, size: int = 64) -> None:
+        for _ in range(max_packets):
+            if self.read(size) is None:
+                return
+
+
+if IS_WINDOWS:
+    HidrawTransport = HidapiTransport  # drivers import this name
+
+
+def ensure_utf8_console() -> None:
+    """Windows consoles default to a legacy code page (e.g. cp932) that cannot print the app's messages."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")

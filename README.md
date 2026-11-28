@@ -160,6 +160,44 @@ In-app walkthroughs, keyboard shortcuts (`Ctrl+F`, `Ctrl+O`, `Ctrl+Q`), 1-click 
 
 ---
 
+## Windows (fork)
+
+This fork runs the same GUI and CLI on Windows 10/11 and adds a way to use the profiles with **any** playback device.
+
+**Install and run**
+
+```powershell
+pip install PySide6 hidapi
+python scripts\dsp_control.py --diagnose   # lists the DAC if it is detected
+python scripts\dsp_control.py              # GUI (add --demo to try it without hardware)
+```
+
+No driver or admin rights are needed: the DSP channel is a plain vendor HID interface, accessed through
+[hidapi](https://pypi.org/project/hidapi/) (`scripts/dac_transport.py`). The PipeWire/ALSA controls on the Device
+tab are Linux-only. AutoEq fitting needs the optimizer environment from
+[`docs/autoeq-integration.md`](docs/autoeq-integration.md) at `.venvs\autoeq\Scripts\python.exe`.
+
+**EQ for other outputs (audio interfaces, onboard audio, other DACs)**
+
+The hardware EQ lives inside the Position's USB dongle, so it cannot touch audio that goes through another device.
+For those, the device selector also lists **Windows system EQ · \<playback device\>** (and *all devices*) once
+[Equalizer APO](https://sourceforge.net/projects/equalizerapo/) is installed and enabled for your output device in
+its Configurator. A system EQ target behaves like a DAC in this app: edit it with the draggable curve, quick tone
+shaping and band mute/solo, fit a headphone from the AutoEq catalog, audition with live preview and A/B, and
+**Apply** it. It is a flat, standalone device (pick your headphones with **Change…**), with 8 bands
+(`PK`, `LSQ`, `HSQ`, `LP`, `HP`).
+
+- Each target gets its own file, `<Equalizer APO>\config\dsp-control-<device GUID>.txt`. Equalizer APO reloads it
+  as soon as it changes.
+- `config.txt` gets one marked block (`# >>> DSP Control ... <<<`) with a `Device:` and `Include:` pair per
+  target. Your own lines are never edited, and `config.txt` is backed up once as `config.txt.dsp-control.bak`.
+- A completely flat EQ (all gains 0 dB, no pre-gain) means "off": the target leaves the block and its file is
+  removed.
+- Equalizer APO is a software EQ: it adds a little latency and applies to every app using that device. The Position
+  dongle can still use its own hardware EQ at the same time, since both appear in the selector.
+
+---
+
 ## DSP Control vs Official Web Hub
 
 | Feature | Official Web Hub | DSP Control |

@@ -411,5 +411,6 @@
   "compare.clear_tooltip": "Wyczyść profil porównawczy B",
   "compare.set_as_b": "Ustaw jako porównanie (B)",
   "plot.key.compare_short": "Profil B: {name}",
-  "plot.key.compare_detail": "Profil porównawczy B: {name}"
+  "plot.key.compare_detail": "Profil porównawczy B: {name}",
+  "system_eq.model_name": "Systemowy EQ Windows · {device}"
 }
